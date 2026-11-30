@@ -32,9 +32,15 @@ __pycache__/
 
 # Root-level build outputs (use bin/ for final releases)
 b2bua
+b2bua-linux-amd64
+b2bua-linux-arm64
+b2bua-linux-riscv64
 b2bua_msvc.exe
 b2bua_wsl
 b2bua-riscv64
+/lib/
+jiofiber-bridge/
+replace_secrets.txt
 JioFiber_B2BUA_Setup.exe
 JioFiber_B2BUA_Setup_x64.exe
 JioFiber_B2BUA_Setup_x86.exe
