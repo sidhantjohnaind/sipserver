@@ -181,7 +181,7 @@ with open(rsp_path, 'w') as f:
         f.write(f'"{vo}"\n')
 
 lib_flags = " ".join([f'/LIBPATH:"{d}"' for d in lib_dirs])
-sys_libs = 'ws2_32.lib wsock32.lib ole32.lib winmm.lib wininet.lib winhttp.lib iphlpapi.lib bcrypt.lib advapi32.lib user32.lib libssl.lib libcrypto.lib crypt32.lib opencore-amrnb.lib'
+sys_libs = 'ws2_32.lib wsock32.lib ole32.lib winmm.lib wininet.lib winhttp.lib iphlpapi.lib bcrypt.lib advapi32.lib user32.lib wtsapi32.lib libssl.lib libcrypto.lib crypt32.lib opencore-amrnb.lib'
 
 link_cmd = f'"{link_bin}" /NOLOGO @msvc_objs.rsp /OUT:b2bua_msvc.exe {lib_flags} {sys_libs}'
 

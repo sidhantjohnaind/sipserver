@@ -14,13 +14,16 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <mmsystem.h>
+#include <wtsapi32.h>
 #include <io.h>
 #include <stdio.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "wtsapi32.lib")
 #endif
 #else
 #include <unistd.h>
+#include <syslog.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -511,6 +514,27 @@ static bool trigger_otp_flow() {
     return run_cpp_otp_provisioner();
 }
 
+static void notify_reauth_required(const char *detail) {
+#ifdef _WIN32
+    DWORD sess_id = WTSGetActiveConsoleSessionId();
+    if (sess_id != 0xFFFFFFFF) {
+        char title[] = "JioFiber B2BUA - OTP Re-authentication Required";
+        std::string body = std::string(detail) +
+            "\n\nRun 'b2bua_msvc.exe --provision' (or the Start Menu Console shortcut) as Administrator to enter OTP.";
+        DWORD resp = 0;
+        WTSSendMessageA(WTS_CURRENT_SERVER_HANDLE, sess_id,
+                        title, (DWORD)sizeof(title) - 1,
+                        (LPSTR)body.c_str(), (DWORD)body.size(),
+                        MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+                        0, &resp, FALSE);
+    }
+#else
+    openlog("jiofiber-b2bua", LOG_PID, LOG_DAEMON);
+    syslog(LOG_ERR, "%s Run './b2bua --provision' interactively to re-authenticate.", detail);
+    closelog();
+#endif
+}
+
 static bool ensure_env_configured() {
     load_env_file(".env");
     if (!is_env_valid()) {
@@ -523,6 +547,9 @@ static bool ensure_env_configured() {
     }
     if (!is_env_valid()) {
         std::cerr << "[b2bua] ERROR: Valid SIP credentials not found in .env. Run './b2bua --provision' in an interactive terminal." << std::endl;
+        if (!is_interactive_foreground()) {
+            notify_reauth_required("JioFiber B2BUA cannot start: .env credentials are missing or incomplete.");
+        }
         return false;
     }
     return true;
@@ -1069,7 +1096,12 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
         std::cout << "[b2bua] WARNING: Rejecting call - Upstream Jio IMS is not registered (status=" 
                   << up_ai.status << "). Please check router / registration." << std::endl;
         PJ_LOG(1, (THIS_FILE, "Upstream account not registered (status=%d). Rejecting call 503.", up_ai.status));
-        pjsua_call_answer(call_id, 503, NULL, NULL);
+        if (g_403_notified || up_ai.status == 403) {
+            pj_str_t reason = pj_str((char*)"Jio OTP Re-auth Required");
+            pjsua_call_answer(call_id, 503, &reason, NULL);
+        } else {
+            pjsua_call_answer(call_id, 503, NULL, NULL);
+        }
         return;
     }
     pjsua_acc_id target_acc = g_up_acc_id;
@@ -1270,6 +1302,7 @@ static void on_reg_state(pjsua_acc_id acc_id) {
             } else {
                 std::cout << "[b2bua] Skipping automatic OTP prompt to avoid background/loop errors.\n";
                 std::cout << "[b2bua] Run './b2bua --provision' interactively to re-authenticate.\n";
+                notify_reauth_required("Jio IMS returned 403 Forbidden (Device Not Whitelisted / Credentials Expired).");
             }
             std::cout << "===================================================\n\n";
         }
