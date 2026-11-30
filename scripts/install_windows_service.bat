@@ -10,14 +10,14 @@ if %errorLevel% neq 0 (
     exit /b 1
 )
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo =====================================================================
 echo    Installing JioFiber B2BUA Windows Service
 echo =====================================================================
 echo.
 
-set EXE_PATH=%~dp0bin\windows-x64\b2bua_msvc.exe
+set EXE_PATH=%CD%\bin\windows-x64\b2bua_msvc.exe
 
 if not exist "%EXE_PATH%" (
     echo [!] Executable not found at %EXE_PATH%

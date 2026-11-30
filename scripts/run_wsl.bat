@@ -7,7 +7,7 @@ echo    JioFiber SIP Back-to-Back User Agent (WSL Linux Launcher)
 echo =====================================================================
 echo.
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 :: Check if WSL is available
 wsl --status >nul 2>&1
@@ -24,7 +24,7 @@ taskkill /F /IM b2bua_msvc.exe >nul 2>&1
 echo [*] Launching B2BUA inside WSL...
 echo.
 
-wsl bash -c "chmod +x run_wsl.sh && ./run_wsl.sh"
+wsl bash -c "chmod +x scripts/run_wsl.sh && ./scripts/run_wsl.sh"
 
 echo.
 echo [*] WSL Session ended.

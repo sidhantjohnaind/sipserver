@@ -63,27 +63,34 @@ curl -sSL https://raw.githubusercontent.com/sidhantjohnaind/sipserver/master/ins
 
 ### 📦 Download Pre-Built Binaries & Installers
 
-Go to [Releases](https://github.com/sidhantjohnaind/sipserver/releases/tag/v1.3.0) to download standalone packages:
+Go to [Releases](https://github.com/sidhantjohnaind/sipserver/releases/latest) to download standalone packages:
 
 | Platform | Download Link | Package Name | Type / Notes |
 |---|---|---|---|
-| **Windows x64 (1-Click Installer)** | [🚀 **Download 64-bit Setup (`JioFiber_B2BUA_Setup_x64.exe`)**](https://github.com/sidhantjohnaind/sipserver/releases/download/v1.3.0/JioFiber_B2BUA_Setup_x64.exe) | `JioFiber_B2BUA_Setup_x64.exe` (2.7 MB) | ⚡ **1-Click Windows GUI Installer** (Auto-configures Firewall, Service & Shortcuts) |
-| **Windows x64 (Standalone MSVC)** | [📥 **Download `b2bua_msvc.exe`**](https://github.com/sidhantjohnaind/sipserver/releases/download/v1.3.0/b2bua_msvc.exe) | `b2bua_msvc.exe` (1.7 MB) | ⚡ **Native MSVC Executable** (Dual Windows Service + Console Mode) |
-| **Linux x86_64 Standalone** | [🐧 **Download `b2bua-linux-amd64`**](https://github.com/sidhantjohnaind/sipserver/releases/download/v1.3.0/b2bua-linux-amd64) | `b2bua-linux-amd64` (2.2 MB) | ✅ Native Linux AMD64 binary with AMR-WB / AMR |
-| **Linux ARM64 Standalone** | [🐧 **Download `b2bua-linux-arm64`**](https://github.com/sidhantjohnaind/sipserver/releases/download/v1.3.0/b2bua-linux-arm64) | `b2bua-linux-arm64` (2.6 MB) | ✅ Pre-built for Raspberry Pi / ARM64 Routers / SBCs |
-| **Linux RISC-V 64 Standalone** | [🐧 **Download `b2bua-linux-riscv64`**](https://github.com/sidhantjohnaind/sipserver/releases/download/v1.3.0/b2bua-linux-riscv64) | `b2bua-linux-riscv64` (2.4 MB) | ✅ Pre-built for RISC-V 64-bit SBCs / VisionFive / Milk-V |
-| **Linux 1-Click Script** | [🐧 **Download `install_linux.sh`**](https://raw.githubusercontent.com/sidhantjohnaind/sipserver/master/install_linux.sh) | `install_linux.sh` (4.4 KB) | ⚡ **1-Click Linux Installer** (Auto-detects Arch, Firewall, Systemd) |
+| **Windows x64 (1-Click Installer)** | [🚀 **Download 64-bit Setup (`JioFiber_B2BUA_Setup_x64.exe`)**](https://github.com/sidhantjohnaind/sipserver/releases/latest/download/JioFiber_B2BUA_Setup_x64.exe) | `JioFiber_B2BUA_Setup_x64.exe` | ⚡ **1-Click Windows GUI Installer** (Auto-configures Firewall, Service & Shortcuts) |
+| **Windows x64 (Standalone MSVC)** | [📥 **Download `b2bua_msvc.exe`**](https://github.com/sidhantjohnaind/sipserver/releases/latest/download/b2bua_msvc.exe) | `b2bua_msvc.exe` | ⚡ **Native MSVC Executable** (Dual Windows Service + Console Mode) |
+| **Linux x86_64 Standalone** | [🐧 **Download `b2bua-linux-amd64`**](https://github.com/sidhantjohnaind/sipserver/releases/latest/download/b2bua-linux-amd64) | `b2bua-linux-amd64` | ✅ Native Linux AMD64 binary with AMR-NB / G.711 |
+| **Linux ARM64 Standalone** | [🐧 **Download `b2bua-linux-arm64`**](https://github.com/sidhantjohnaind/sipserver/releases/latest/download/b2bua-linux-arm64) | `b2bua-linux-arm64` | ✅ Pre-built for Raspberry Pi / ARM64 Routers / SBCs |
+| **Linux RISC-V 64 Standalone** | [🐧 **Download `b2bua-linux-riscv64`**](https://github.com/sidhantjohnaind/sipserver/releases/latest/download/b2bua-linux-riscv64) | `b2bua-linux-riscv64` | ✅ Pre-built for RISC-V 64-bit SBCs / VisionFive / Milk-V |
+| **Linux 1-Click Script** | [🐧 **Download `install_linux.sh`**](https://raw.githubusercontent.com/sidhantjohnaind/sipserver/master/install_linux.sh) | `install_linux.sh` | ⚡ **1-Click Linux Installer** (Auto-detects Arch, Firewall, Systemd) |
 
 > **Windows on ARM (Snapdragon X Elite / Surface Pro ARM / Windows 11 ARM64)**:
 > Windows 11 ARM64 includes Microsoft's **Prism x64 emulation engine** — the standard `b2bua_msvc.exe` (x64) runs on all Windows ARM devices with near-native speed and **zero configuration needed**. A native ARM64 build script ([`src/build_win_arm64.py`](src/build_win_arm64.py)) is also provided if you have the MSVC ARM64 cross-compile toolchain installed.
 
 ### 2. Provision credentials (one-time)
 
-The provisioner is **built directly into the binary (100% pure C++)**. Simply launch `b2bua` and it will automatically prompt for your Jio router IP and OTP if `.env` does not exist:
+The provisioner is **built directly into the binary (100% pure C++)**.
 
-- When launched for the first time, it prompts for your Jio router IP (usually `192.168.29.1`).
-- Enter the OTP sent to your registered Jio mobile number.
-- It automatically whitelists your device, fetches your SIP credentials, and saves `.env`.
+- **Interactive CLI / First Run:**
+  ```bash
+  ./b2bua --provision              # Linux
+  b2bua_msvc.exe --provision       # Windows
+  ```
+  - Prompts for your Jio router IP (default `192.168.29.1`) and the OTP sent to your registered Jio mobile number.
+  - Automatically whitelists your device, fetches your SIP credentials, and saves `.env`.
+- **Windows 1-Click PowerShell (`install_windows.ps1`):** Automatically detects if `.env` is missing, opens `b2bua_msvc.exe --provision` in a console window for OTP entry, and then registers and starts the Windows Service.
+- **Windows GUI Setup (`JioFiber_B2BUA_Setup_x64.exe`):** Installs `b2bua_msvc.exe` and starts the `JioFiberB2BUA` service. If `.env` does not already exist in `C:\Program Files\JioFiberB2BUA\`, run `b2bua_msvc.exe --provision` once as Administrator (or use the Start Menu Console shortcut), then restart the service.
+- **CLI flags:** `--provision` / `--otp` (provision `.env` and exit), `--auto-otp` (allow one-time interactive OTP prompt on `403`), `--env <path>` (use a specific `.env` file), `--console` / `-c` (Windows console mode).
 
 ---
 
@@ -109,14 +116,16 @@ If you multi-boot (**Windows 11 / Windows 10 / Ubuntu / Debian / Arch**) on the 
 ### 3. Run & Deployment Options
 
 #### 🪟 Windows:
-* **1-Click GUI Setup (`JioFiber_B2BUA_Setup.exe`) [Recommended]**:
-  - Automatically configures Windows Service, Firewall rules, and Desktop shortcuts.
-  - Choose between Background Service Mode or Console Mode during setup.
-* **Manual Batch Scripts**:
+* **1-Click PowerShell Setup (`install_windows.ps1`) [Recommended]**:
+  - Downloads `b2bua_msvc.exe`, runs `--provision` interactively if `.env` is missing, configures Firewall rules, and registers + starts the `JioFiberB2BUA` service.
+* **1-Click GUI Setup (`JioFiber_B2BUA_Setup_x64.exe`)**:
+  - Configures Windows Service, Firewall rules, and Start Menu / Desktop shortcuts.
+* **Manual Batch & PowerShell Scripts**:
   - **Run Console Mode**: Double-click `run_windows.bat`
-  - **Install Service**: Right-click `install_windows_service.bat` -> *Run as Administrator* (includes 5s auto-recovery)
-  - **Complete Uninstall**: Double-click `uninstall_windows.bat` (removes Windows Service, Firewall rules & CA certs)
-  - **Free Stale Ports**: Double-click `kill_ports.bat` to clear ports `5061` / `5062`.
+  - **Install Service**: Right-click `scripts/install_windows_service.bat` -> *Run as Administrator*
+  - **Uninstall Service Only**: Right-click `scripts/uninstall_windows_service.bat` -> *Run as Administrator*
+  - **Complete Uninstall**: Run `uninstall_windows.ps1` as Administrator (removes Windows Service & Firewall rules)
+  - **Free Stale Ports**: Double-click `scripts/kill_ports.bat` to clear port `5061`.
 
 #### 🐧 Linux:
 * **1-Click Systemd Service Installer [Recommended]**:
@@ -125,15 +134,9 @@ If you multi-boot (**Windows 11 / Windows 10 / Ubuntu / Debian / Arch**) on the 
   ```
   *(Or via curl: `curl -sSL https://raw.githubusercontent.com/sidhantjohnaind/sipserver/master/install_linux.sh | sudo bash`)*
 * **Manual & Uninstall Scripts**:
-  - **Complete Uninstall**: `sudo ./uninstall_linux.sh` (removes systemd service, firewall rules & CA certs)
-  - **Uninstall Service Only**: `sudo ./uninstall_linux_service.sh`
-  - **Run in Terminal**: `chmod +x run_wsl.sh && ./run_wsl.sh`
-  - **Free Stale Ports**: `chmod +x kill_ports.sh && ./kill_ports.sh`
-* **1-Click Portable AppImage**:
-  ```bash
-  chmod +x JioFiber_B2BUA-x86_64.AppImage
-  ./JioFiber_B2BUA-x86_64.AppImage
-  ```
+  - **Complete Uninstall**: `sudo ./uninstall_linux.sh` (removes systemd service & firewall rules)
+  - **Run in Terminal / WSL**: `chmod +x scripts/run_wsl.sh && ./scripts/run_wsl.sh` (or `./b2bua`)
+  - **Free Stale Ports**: `chmod +x scripts/kill_ports.sh && ./scripts/kill_ports.sh`
 
 #### 📊 Linux Service Management:
 - **Status Check**: `sudo systemctl status jiofiber-b2bua`
@@ -239,18 +242,13 @@ This applies two small compatibility patches to PJSIP 2.15.1:
 
 ### Step 3 — Build Binaries & 1-Click Installers
 
-**Windows x64 64-bit Setup Installer & Portable Binary:**
+**Windows x64 Binary & Inno Setup Installer:**
 ```cmd
-python src/build_msvc_pjsip.py    :: Compiles b2bua_msvc.exe
-python src/build_installer.py     :: Compiles JioFiber_B2BUA_Setup_x64.exe
+python src/build_opencore_amr.py
+python src/build_msvc_pjsip.py
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 Output: `bin/windows-x64/b2bua_msvc.exe` & `JioFiber_B2BUA_Setup_x64.exe`
-
-**Windows x86 32-bit Setup Installer:**
-```cmd
-python src/build_installer_x86.py :: Compiles JioFiber_B2BUA_Setup_x86.exe
-```
-Output: `JioFiber_B2BUA_Setup_x86.exe`
 
 **Windows ARM64 (MSVC cross-compile):**
 ```cmd
@@ -258,12 +256,12 @@ python src/build_win_arm64.py
 ```
 Output: `bin/windows-arm64/b2bua_win_arm64.exe`
 
-**Linux x86_64 Binary & Portable AppImage:**
+**Linux x86_64 (native / WSL):**
 ```bash
-python3 src/build_wsl.py
-python3 scripts/build_appimage.py
+python3 src/build_wsl.py        # full build
+bash scripts/build_wsl_linux.sh # fast incremental rebuild
 ```
-Output: `bin/linux-amd64/b2bua` & `JioFiber_B2BUA-x86_64.AppImage`
+Output: `bin/linux-amd64/b2bua`
 
 **Linux ARM64 (cross-compile):**
 ```bash
@@ -285,22 +283,20 @@ Output: `bin/linux-riscv64/b2bua`
 
 ### What the build scripts do
 
-The build scripts (`src/build_*.py` and `scripts/build_*.py`) compile PJSIP 2.15.1 source alongside `src/b2bua.cpp` and `src/installer.cpp`, packing everything into standalone binaries, 1-click Windows installers, and Linux AppImage packages. No system PJSIP install is needed.
+The build scripts (`src/build_*.py` and `scripts/build_wsl_linux.sh`) compile PJSIP 2.15.1 source alongside `src/b2bua.cpp` into standalone binaries. No system PJSIP install is needed.
 
 ---
 
 ## Configuration Reference (`.env`)
 
-### File Storage Locations (`.env`, `cert.pem`, `key.pem`)
+### File Storage Locations (`.env`)
 
-Depending on how you run JioFiber B2BUA, your configuration (`.env`) and TLS certificate files (`cert.pem`, `key.pem`) are stored in the following locations:
-
-| Environment / Mode | Configuration (`.env`) & TLS Certificate Storage Path | Notes |
+| Environment / Mode | Configuration (`.env`) Storage Path | Notes |
 |---|---|---|
-| **Windows Service Mode** | `C:\Program Files\JioFiberB2BUA\.env`<br>`C:\Program Files\JioFiberB2BUA\cert.pem`<br>`C:\Program Files\JioFiberB2BUA\key.pem` | ⚡ Setup Installer automatically copies existing `.env` & cert files to `C:\Program Files\JioFiberB2BUA\` during installation |
-| **Windows Portable / Console** | Same directory as `b2bua_msvc.exe` (e.g. `C:\YourFolder\.env`) | Reads `.env` & certs from the local execution folder |
-| **Linux Systemd Service** | Directory where `install_linux.sh` was executed (e.g. `/opt/jiofiber-b2bua/.env`) | `WorkingDirectory=$SCRIPT_DIR` configures systemd to use local folder |
-| **Linux Portable AppImage** | Same working directory where `./JioFiber_B2BUA-x86_64.AppImage` is launched | Reads `.env` & certs from the execution directory |
+| **Windows Service Mode** | `C:\Program Files\JioFiberB2BUA\.env` | `install_windows.ps1` copies an existing `.env` or runs `b2bua_msvc.exe --provision` |
+| **Windows Portable / Console** | Current working directory or same directory as `b2bua_msvc.exe` | Can also be overridden with `--env <path>` |
+| **Linux Systemd Service** | Directory where `install_linux.sh` was executed | `WorkingDirectory=$SCRIPT_DIR` configures systemd to use local folder |
+| **Fallback Paths** | `$HOME/.jio_b2bua.env` or `/etc/jio_b2bua.env` | Checked automatically if `.env` is not in CWD/exe directory |
 
 ### `.env` Variable Reference
 
@@ -308,11 +304,6 @@ Depending on how you run JioFiber B2BUA, your configuration (`.env`) and TLS cer
 |---|---|---|
 | `IPV4_ADDRESS` | Your PC's LAN IP | `192.168.29.195` |
 | `LOCAL_PORT` | UDP SIP port for softphones | `5061` |
-| `LOCAL_TLS_PORT` | Local TLS SIP port for softphones | `5062` |
-| `ENABLE_LOCAL_TLS` | Enable local TLS listener | `0` (disabled by default, UDP port 5061 only) |
-| `TLS_CERT_FILE` | Path to TLS Certificate file | `cert.pem` |
-| `TLS_KEY_FILE` | Path to TLS Private Key file | `key.pem` |
-| `GENERATE_NEW_TLS_CERT` | Force new cert pair on startup | `0` or `1` |
 | `TLS_PORT` | TLS port to Jio router | `5068` |
 | `RTP_PORT` | Base RTP port | `52000` |
 | `PUBLIC_ID` | Your Jio SIP URI | `sip:+91XXXXXXXXXX@br.wln.ims.jio.com` |
@@ -320,9 +311,10 @@ Depending on how you run JioFiber B2BUA, your configuration (`.env`) and TLS cer
 | `SIP_PASSWORD` | SIP password | `xxxxxxxxxx` |
 | `SIP_REALM` | SIP auth realm | `br.wln.ims.jio.com` |
 | `REGISTRAR_HOST` | Jio router IP | `192.168.29.1` |
-| `MAX_CALLS` | Max simultaneous calls | `4` |
-| `LOG_LEVEL` | PJSIP log verbosity (1–5) | `5` |
-| `TLS_VERIFY` | Verify TLS cert (0=skip) | `0` |
+| `MAX_CALLS` | Max simultaneous calls | `16` |
+| `LOG_LEVEL` | PJSIP log verbosity (1–5) | `4` |
+| `TLS_VERIFY` | Verify TLS cert (`0`=skip) | `0` |
+| `ENABLE_WIDEBAND` | Opt-in 16 kHz conference + G.722 (Docker source build) | `0` |
 
 ---
 
@@ -343,7 +335,7 @@ journalctl -u jiofiber-b2bua -f
 ## Supported Softphones
 
 Tested and working:
-- **Linphone** (Android / iOS / Desktop) — *Supports TLS port 5062 for Secured 🔒 status*
+- **Linphone** (Android / iOS / Desktop)
 - **Sipnetic** (Android)
 - **MicroSIP** (Windows)
 - **PhonerLite** (Windows)

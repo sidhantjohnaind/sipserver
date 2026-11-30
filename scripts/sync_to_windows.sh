@@ -4,7 +4,7 @@
 # (Wraps b2bua_sync.sh with 100% dynamic discovery across all drives)
 # =====================================================================
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." &> /dev/null && pwd )"
 
 if [ -f "$SCRIPT_DIR/b2bua_sync.sh" ]; then
     exec bash "$SCRIPT_DIR/b2bua_sync.sh" push

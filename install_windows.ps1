@@ -23,7 +23,7 @@ Write-Host ""
 
 $installDir = "C:\Program Files\JioFiberB2BUA"
 $exePath = Join-Path $installDir "b2bua_msvc.exe"
-$releaseUrl = "https://github.com/sidhantjohnaind/sipserver/releases/download/v1.3.0/b2bua_msvc.exe"
+$releaseUrl = "https://github.com/sidhantjohnaind/sipserver/releases/latest/download/b2bua_msvc.exe"
 
 # Step 2: Create installation directory
 if (-not (Test-Path $installDir)) {
@@ -72,7 +72,7 @@ if (-not (Test-Path $envPath)) {
         Write-Host "   2. Enter the OTP sent to your registered mobile number." -ForegroundColor White
         Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
         Write-Host ""
-        Start-Process -FilePath "$exePath" -ArgumentList "--console" -Wait -WorkingDirectory "$installDir"
+        Start-Process -FilePath "$exePath" -ArgumentList "--provision" -Wait -WorkingDirectory "$installDir"
     }
 }
 
