@@ -53,8 +53,9 @@ Write-Host "[x] Native binary ready at: $exePath" -ForegroundColor Green
 $viewLogsUrl = "https://raw.githubusercontent.com/sidhantjohnaind/sipserver/master/view_logs.bat"
 Invoke-WebRequest -Uri $viewLogsUrl -OutFile (Join-Path $installDir "view_logs.bat") -UseBasicParsing -ErrorAction SilentlyContinue
 
-# Step 4.5: Check for .env or run one-time OTP Provisioner
+# Step 4.5: Check for .env or run OTP Provisioner
 $envPath = Join-Path $installDir ".env"
+$runProvision = $false
 if (-not (Test-Path $envPath)) {
     if (Test-Path ".\.env") {
         Copy-Item ".\.env" $envPath -Force
@@ -63,16 +64,31 @@ if (-not (Test-Path $envPath)) {
         Copy-Item "$HOME\.jio_b2bua.env" $envPath -Force
         Write-Host "[x] Copied existing .env from user profile to $envPath" -ForegroundColor Green
     } else {
-        Write-Host ""
-        Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
-        Write-Host "   [!] ONE-TIME SETUP: Jio Router OTP Provisioning Required" -ForegroundColor Yellow
-        Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
-        Write-Host "   A console window will now open to request OTP from your Jio Router." -ForegroundColor White
-        Write-Host "   1. Enter your Jio Router IP (press Enter for default 192.168.29.1)." -ForegroundColor White
-        Write-Host "   2. Enter the OTP sent to your registered mobile number." -ForegroundColor White
-        Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
-        Write-Host ""
-        Start-Process -FilePath "$exePath" -ArgumentList "--provision" -Wait -WorkingDirectory "$installDir"
+        $runProvision = $true
+    }
+}
+
+if (-not $runProvision) {
+    $ans = Read-Host "[?] Existing .env found at $envPath. Re-run OTP provisioning? (y/N)"
+    if ($ans -match '^(y|yes)$') {
+        $runProvision = $true
+    }
+}
+
+if ($runProvision) {
+    Write-Host ""
+    Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
+    Write-Host "   [*] Jio Router OTP Provisioning" -ForegroundColor Yellow
+    Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
+    Write-Host "   1. Enter your Jio Router IP (press Enter for default 192.168.29.1)." -ForegroundColor White
+    Write-Host "   2. Enter the OTP sent to your registered mobile number." -ForegroundColor White
+    Write-Host "---------------------------------------------------------------------" -ForegroundColor Yellow
+    Write-Host ""
+    Push-Location $installDir
+    try {
+        & $exePath --provision
+    } finally {
+        Pop-Location
     }
 }
 

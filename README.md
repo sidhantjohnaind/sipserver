@@ -176,13 +176,13 @@ The B2BUA acts as a full SIP proxy:
 
 ### 🎙️ CRITICAL: Audio Quality & AMR Codec Configuration (Must Read)
 
-Use a codec supported by your softphone and the bridge. AMR-NB, PCMA and PCMU
-are narrowband; AMR-WB can carry wideband speech when the negotiated call path
-preserves it. Available codecs depend on the particular softphone build.
+> [!WARNING]
+> **Use only SIP clients that support `AMR` (`AMR/8000`)** (such as `baresip` with `amr.so`, Linphone, Sipnetic, or GS Wave) and set **`AMR/8000`** as the top-priority codec.
+> Clients without `AMR/8000` (such as stock MicroSIP, which falls back to `PCMA`/`PCMU`) force G.711 → PCM → AMR transcoding, which causes **robotic voice** on the receiver side.
 
-G.711 → PCM → AMR conversion is supported. Heavy static or recurring silent
-blocks indicate a media-processing problem, not an unavoidable consequence of
-using PCMA/PCMU. The conference bridge decodes and re-encodes audio even when
+Available codecs depend on the particular softphone build. AMR-NB, PCMA, and PCMU
+are narrowband; AMR-WB can carry wideband speech when the negotiated call path
+preserves it. The conference bridge decodes and re-encodes audio even when
 both call legs negotiate AMR; it does not currently provide encoded-packet
 passthrough. See [Linux audio regression and source build](docs/linux-audio.md)
 for the isolated known-audio test and verified build procedure.
@@ -337,7 +337,7 @@ journalctl -u jiofiber-b2bua -f
 Tested and working:
 - **Linphone** (Android / iOS / Desktop)
 - **Sipnetic** (Android)
-- **MicroSIP** (Windows)
+- **MicroSIP** (Windows — requires an AMR-enabled build; stock builds fall back to PCMA/PCMU and sound robotic on the receiver side)
 - **PhonerLite** (Windows)
 - **Zoiper** (Android / iOS)
 - **Asterisk** (as upstream SIP trunk)
