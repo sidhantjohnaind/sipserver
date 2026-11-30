@@ -11,9 +11,14 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
-#include <winhttp.h>
-#pragma comment(lib, "winhttp.lib")
+#include <mmsystem.h>
+#include <io.h>
+#include <stdio.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "winmm.lib")
+#endif
 #else
 #include <unistd.h>
 #include <sys/socket.h>
@@ -45,6 +50,8 @@ typedef int SOCKET;
 #include <cstring>
 #include <thread>
 #include <chrono>
+#include <atomic>
+#include <mutex>
 
 extern "C" {
 #include <pjsua-lib/pjsua.h>
@@ -65,7 +72,15 @@ static pjsua_acc_id g_loc_acc_id = PJSUA_INVALID_ID;
 static pjsua_acc_id g_up_acc_id  = PJSUA_INVALID_ID;
 static pjsua_transport_id g_udp_tid = PJSUA_INVALID_ID;
 static pjsua_transport_id g_tls_tid = PJSUA_INVALID_ID;
-static bool g_running = true;
+static std::atomic<bool> g_running{true};
+static std::atomic<bool> g_need_auto_otp{false};
+static bool g_allow_auto_otp = false;
+static bool g_auto_otp_attempted = false;
+static bool g_403_notified = false;
+static std::string g_up_instance_quoted;
+static std::string g_loaded_env_path;
+static std::string g_explicit_env_path;
+static std::string g_exe_dir;
 
 /* Peer call mapping */
 static pjsua_call_id g_peer_map[MAX_CALLS];
@@ -94,18 +109,47 @@ static std::string sanitize_sip_uri(std::string_view raw) {
 }
 
 static void load_env_file(const std::string &filename) {
-    std::ifstream file(filename);
-    if (!file.is_open()) {
-        file.open("../" + filename);
+    std::vector<std::string> candidates;
+    if (!g_explicit_env_path.empty()) {
+        candidates.push_back(g_explicit_env_path);
+    } else {
+        const char *env_override = getenv("B2BUA_ENV_FILE");
+        if (env_override && *env_override) {
+            candidates.push_back(env_override);
+        } else {
+            candidates.push_back(filename);
+            candidates.push_back("../" + filename);
+            candidates.push_back("../../" + filename);
+            if (!g_exe_dir.empty()) {
+                candidates.push_back(g_exe_dir + "/" + filename);
+                candidates.push_back(g_exe_dir + "/../" + filename);
+                candidates.push_back(g_exe_dir + "/../../" + filename);
+            }
+            const char *home = getenv("HOME");
+            if (home && *home) {
+                candidates.push_back(std::string(home) + "/.jio_b2bua.env");
+            }
+            const char *userprofile = getenv("USERPROFILE");
+            if (userprofile && *userprofile) {
+                candidates.push_back(std::string(userprofile) + "/.jio_b2bua.env");
+            }
+            candidates.push_back("/etc/jio_b2bua.env");
+        }
     }
-    if (!file.is_open()) {
-        file.open(std::string(getenv("USERPROFILE") ? getenv("USERPROFILE") : "") + "/.jio_b2bua.env");
-    }
-    if (!file.is_open()) {
-        file.open("/etc/jio_b2bua.env");
+
+    std::ifstream file;
+    std::string opened_path;
+    for (const auto &cand : candidates) {
+        file.open(cand);
+        if (file.is_open()) {
+            opened_path = cand;
+            break;
+        }
+        file.clear();
     }
     if (!file.is_open()) return;
 
+    g_loaded_env_path = opened_path;
     std::string line;
     while (std::getline(file, line)) {
         line = trim(line);
@@ -123,7 +167,7 @@ static void load_env_file(const std::string &filename) {
 #endif
         }
     }
-    std::cout << "[b2bua] Loaded configuration from " << filename << std::endl;
+    std::cout << "[b2bua] Loaded configuration from " << opened_path << std::endl;
 }
 
 static std::string get_env_def(const char *name, const char *def_val) {
@@ -192,79 +236,50 @@ struct HttpResponse {
     std::string cookie;
 };
 
-#ifdef _WIN32
-static HttpResponse http_get_request(const std::string &host_a, uint16_t port, const std::string &path_a, bool is_https, const std::string &extra_headers_a = "") {
-    HttpResponse res;
-    std::wstring host(host_a.begin(), host_a.end());
-    std::wstring path(path_a.begin(), path_a.end());
-    std::wstring extra_headers(extra_headers_a.begin(), extra_headers_a.end());
-
-    HINTERNET hSession = WinHttpOpen(L"JSEAndrd-1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) return res;
-
-    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), (INTERNET_PORT)port, 0);
-    if (!hConnect) { WinHttpCloseHandle(hSession); return res; }
-
-    DWORD flags = is_https ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return res; }
-
-    if (is_https) {
-        DWORD sec_flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
-        WinHttpSetOption(hRequest, WINHTTP_OPTION_SECURITY_FLAGS, &sec_flags, sizeof(sec_flags));
-    }
-
-    if (!extra_headers.empty()) {
-        WinHttpAddRequestHeaders(hRequest, extra_headers.c_str(), (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    }
-
-    if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(hRequest, NULL)) {
-
-        wchar_t wcookie[512] = {0};
-        DWORD dwSize = sizeof(wcookie);
-        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, wcookie, &dwSize, WINHTTP_NO_HEADER_INDEX)) {
-            char cookie_a[512] = {0};
-            wcstombs(cookie_a, wcookie, sizeof(cookie_a));
-            res.cookie = cookie_a;
-        }
-
-        std::vector<char> buffer(4096);
-        DWORD dwDownloaded = 0;
-        while (WinHttpQueryDataAvailable(hRequest, &dwSize) && dwSize > 0) {
-            if (buffer.size() < dwSize) buffer.resize(dwSize);
-            if (WinHttpReadData(hRequest, buffer.data(), dwSize, &dwDownloaded) && dwDownloaded > 0) {
-                res.body.append(buffer.data(), dwDownloaded);
-            }
-        }
-        res.status_code = 200;
-    }
-
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-    return res;
-}
-#else
-/* Linux / POSIX OpenSSL Socket HTTP/HTTPS GET */
+/* Cross-platform WinSock2/POSIX + OpenSSL HTTP/HTTPS GET */
 static HttpResponse http_get_request(const std::string &host, uint16_t port, const std::string &path, bool is_https, const std::string &extra_headers = "") {
     HttpResponse res;
-    
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) return res;
 
-    struct hostent *he = gethostbyname(host.c_str());
-    if (!he) { close(sock); return res; }
+#ifdef _WIN32
+    WSADATA wsaData;
+    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) return res;
+    auto close_sock = [](SOCKET s) { closesocket(s); };
+#else
+    auto close_sock = [](SOCKET s) { close(s); };
+#endif
 
-    struct sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
-
-    if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        close(sock);
+    struct addrinfo hints{}, *ai_res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    std::string port_str = std::to_string(port);
+    if (getaddrinfo(host.c_str(), port_str.c_str(), &hints, &ai_res) != 0 || !ai_res) {
         return res;
     }
+
+    SOCKET sock = socket(ai_res->ai_family, ai_res->ai_socktype, ai_res->ai_protocol);
+    if (sock == INVALID_SOCKET) {
+        freeaddrinfo(ai_res);
+        return res;
+    }
+
+#ifdef _WIN32
+    DWORD sock_timeout_ms = 5000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&sock_timeout_ms, sizeof(sock_timeout_ms));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sock_timeout_ms, sizeof(sock_timeout_ms));
+#else
+    struct timeval tv{};
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+
+    if (connect(sock, ai_res->ai_addr, (int)ai_res->ai_addrlen) != 0) {
+        freeaddrinfo(ai_res);
+        close_sock(sock);
+        return res;
+    }
+    freeaddrinfo(ai_res);
 
     SSL_CTX *ctx = nullptr;
     SSL *ssl = nullptr;
@@ -272,26 +287,26 @@ static HttpResponse http_get_request(const std::string &host, uint16_t port, con
     if (is_https) {
         SSL_library_init();
         ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) { close(sock); return res; }
+        if (!ctx) { close_sock(sock); return res; }
         SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
         ssl = SSL_new(ctx);
-        SSL_set_fd(ssl, sock);
+        SSL_set_fd(ssl, (int)sock);
         if (SSL_connect(ssl) <= 0) {
             SSL_free(ssl);
             SSL_CTX_free(ctx);
-            close(sock);
+            close_sock(sock);
             return res;
         }
     }
 
-    std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n";
+    std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: JSEAndrd-1.0\r\nConnection: close\r\n";
     if (!extra_headers.empty()) req += extra_headers + "\r\n";
     req += "\r\n";
 
     if (is_https) {
         SSL_write(ssl, req.c_str(), (int)req.length());
     } else {
-        send(sock, req.c_str(), req.length(), 0);
+        send(sock, req.c_str(), (int)req.length(), 0);
     }
 
     std::vector<char> buf(4096);
@@ -301,7 +316,7 @@ static HttpResponse http_get_request(const std::string &host, uint16_t port, con
         if (is_https) {
             bytes = SSL_read(ssl, buf.data(), (int)buf.size());
         } else {
-            bytes = recv(sock, buf.data(), buf.size(), 0);
+            bytes = recv(sock, buf.data(), (int)buf.size(), 0);
         }
         if (bytes <= 0) break;
         raw_resp.append(buf.data(), bytes);
@@ -309,7 +324,7 @@ static HttpResponse http_get_request(const std::string &host, uint16_t port, con
 
     if (ssl) SSL_free(ssl);
     if (ctx) SSL_CTX_free(ctx);
-    close(sock);
+    close_sock(sock);
 
     auto header_end = raw_resp.find("\r\n\r\n");
     if (header_end != std::string::npos) {
@@ -339,9 +354,27 @@ static HttpResponse http_get_request(const std::string &host, uint16_t port, con
     }
     return res;
 }
+
+static bool is_interactive_foreground() {
+#ifdef _WIN32
+    if (!_isatty(_fileno(stdin))) return false;
+    DWORD mode = 0;
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    return (hIn != INVALID_HANDLE_VALUE && hIn != NULL && GetConsoleMode(hIn, &mode) != 0);
+#else
+    if (!isatty(STDIN_FILENO)) return false;
+    pid_t fg_pgid = tcgetpgrp(STDIN_FILENO);
+    if (fg_pgid == -1) return false;
+    return fg_pgid == getpgrp();
 #endif
+}
 
 static bool run_cpp_otp_provisioner() {
+    if (!is_interactive_foreground()) {
+        std::cerr << "[b2bua] Non-interactive/background mode detected; skipping OTP prompt." << std::endl;
+        return false;
+    }
+
     std::cout << "\n===================================================\n";
     std::cout << "[b2bua] Native Cross-Platform C++ Standalone OTP Provisioner\n";
     std::cout << "===================================================\n\n";
@@ -362,12 +395,11 @@ static bool run_cpp_otp_provisioner() {
     std::cout.flush();
 
     std::string host_input;
-    std::getline(std::cin, host_input);
-    host_input = trim(host_input);
-    if (host_input.empty()) {
-        if (std::cin.peek() == '\n') std::cin.get();
-        host_input = "192.168.29.1";
+    if (!std::getline(std::cin, host_input)) {
+        std::cout << "\n[b2bua] Input stream closed; aborting OTP provisioning." << std::endl;
+        return false;
     }
+    host_input = trim(host_input);
     std::string host = host_input.empty() ? "192.168.29.1" : host_input;
     std::cout << "[b2bua] Requesting OTP from Jio Router at " << host << "..." << std::endl;
     std::string add_req_path = "/?terminal_sw_version=RCSAndrd&terminal_vendor=" + hostname +
@@ -385,8 +417,15 @@ static bool run_cpp_otp_provisioner() {
     std::cout.flush();
 
     std::string otp_input;
-    std::cin >> otp_input;
+    if (!std::getline(std::cin, otp_input)) {
+        std::cout << "\n[b2bua] Input stream closed; aborting OTP provisioning." << std::endl;
+        return false;
+    }
     otp_input = trim(otp_input);
+    if (otp_input.empty()) {
+        std::cout << "[b2bua] ERROR: Empty OTP entered." << std::endl;
+        return false;
+    }
 
     std::string otp_path = "/?OTP=" + otp_input;
 
@@ -396,7 +435,11 @@ static bool run_cpp_otp_provisioner() {
     }
 
     /* Send OTP verification */
-    http_get_request(host, 8443, otp_path, true, cookie_hdr);
+    auto otp_resp = http_get_request(host, 8443, otp_path, true, cookie_hdr);
+    if (otp_resp.status_code != 200) {
+        std::cout << "[b2bua] ERROR: OTP verification request failed (status=" << otp_resp.status_code << ")." << std::endl;
+        return false;
+    }
 
     /* Fetch SIP XML payload */
     std::string get_cfg_path = "/?terminal_sw_version=RCSAndrd&terminal_vendor=" + hostname +
@@ -404,7 +447,7 @@ static bool run_cpp_otp_provisioner() {
         mac + "&alias=" + hostname + "&nwk_intf=wifi";
 
     auto cfg_resp = http_get_request(host, 8443, get_cfg_path, true, cookie_hdr);
-    if (cfg_resp.body.empty()) {
+    if (cfg_resp.status_code != 200 || cfg_resp.body.empty()) {
         std::cout << "[b2bua] ERROR: Failed to retrieve SIP XML payload." << std::endl;
         return false;
     }
@@ -421,13 +464,20 @@ static bool run_cpp_otp_provisioner() {
 
     std::cout << "\n[b2bua] OTP Verified Successfully!\n";
 
-    std::ofstream env_out(".env");
-    if (!env_out.is_open()) return false;
+    std::string env_target = !g_explicit_env_path.empty()
+                                 ? g_explicit_env_path
+                                 : (!g_loaded_env_path.empty() ? g_loaded_env_path : ".env");
+    std::ofstream env_out(env_target);
+    if (!env_out.is_open()) {
+        std::cout << "[b2bua] ERROR: Could not write credentials to " << env_target << std::endl;
+        return false;
+    }
 
+    std::string final_realm = realm.empty() ? "br.wln.ims.jio.com" : realm;
     env_out << "CONTAINER_NAME=jfc-pjsua\n";
     env_out << "HOSTNAME_OVERRIDE=" << hostname << "\n";
     env_out << "UUID=" << uuid << "\n";
-    env_out << "USER_AGENT=JSEAndrd-1.0\n";
+    env_out << "USER_AGENT=MicroSIP/3.21.4\n";
     env_out << "IPV4_ADDRESS=192.168.29.195\n";
     env_out << "LOCAL_PORT=5061\n";
     env_out << "TLS_PORT=5068\n";
@@ -435,36 +485,47 @@ static bool run_cpp_otp_provisioner() {
     env_out << "PUBLIC_ID=" << public_id << "\n";
     env_out << "SIP_AUTH_USER=" << (username.empty() ? public_id : username) << "\n";
     env_out << "SIP_PASSWORD=" << userpwd << "\n";
-    env_out << "SIP_REALM=" << (realm.empty() ? "br.wln.ims.jio.com" : realm) << "\n";
-    env_out << "REGISTRAR_HOST=192.168.29.1\n";
+    env_out << "SIP_REALM=" << final_realm << "\n";
+    env_out << "REGISTRAR_HOST=" << host << "\n";
     env_out << "REGISTRAR_PORT=5068\n";
-    env_out << "PROXY_HOST=192.168.29.1\n";
+    env_out << "PROXY_HOST=" << host << "\n";
     env_out << "PROXY_PORT=5068\n";
-    env_out << "DNS_SERVERS=192.168.29.1\n";
+    env_out << "DNS_SERVERS=" << host << "\n";
     env_out << "LOG_LEVEL=4\n";
     env_out << "KEEPALIVE=15\n";
     env_out << "MAX_CALLS=16\n";
     env_out << "TLS_VERIFY=0\n";
+    env_out << "DEST_TO_UPSTREAM_TMPL=sip:{user}@" << final_realm << ";transport=tls\n";
     env_out.close();
 
-    std::cout << "\n[b2bua] SUCCESS: Provisioned .env natively!\n\n";
+    g_loaded_env_path = env_target;
+    std::cout << "\n[b2bua] SUCCESS: Provisioned " << env_target << " natively!\n\n";
     return true;
 }
 
-static void trigger_otp_flow() {
-    run_cpp_otp_provisioner();
+static bool trigger_otp_flow() {
+    if (!is_interactive_foreground()) {
+        std::cout << "[b2bua] Non-interactive/background mode detected; skipping interactive OTP prompt. Run with --provision interactively to re-provision." << std::endl;
+        return false;
+    }
+    return run_cpp_otp_provisioner();
 }
 
-static void ensure_env_configured() {
+static bool ensure_env_configured() {
     load_env_file(".env");
     if (!is_env_valid()) {
         std::cout << "\n===================================================\n";
         std::cout << "[b2bua] .env file missing or incomplete credentials.\n";
-        std::cout << "[b2bua] Running OTP authentication flow...\n";
         std::cout << "===================================================\n\n";
-        trigger_otp_flow();
-        load_env_file(".env");
+        if (trigger_otp_flow()) {
+            load_env_file(".env");
+        }
     }
+    if (!is_env_valid()) {
+        std::cerr << "[b2bua] ERROR: Valid SIP credentials not found in .env. Run './b2bua --provision' in an interactive terminal." << std::endl;
+        return false;
+    }
+    return true;
 }
 
 static std::string g_registered_softphone_contact;
@@ -500,7 +561,7 @@ static pj_bool_t on_rx_request_reg(pjsip_rx_data *rdata) {
                     g_registered_softphone_contact = sanitize_sip_uri(uri_buf);
                     PJ_LOG(3, (THIS_FILE, "[b2bua] Softphone registered contact: %s", g_registered_softphone_contact.c_str()));
                 }
-            } else if (rdata->pkt_info.src_name) {
+            } else if (rdata->pkt_info.src_name[0] != '\0') {
                 char src_buf[128];
                 pj_ansi_snprintf(src_buf, sizeof(src_buf), "sip:100@%s:%d", rdata->pkt_info.src_name, rdata->pkt_info.src_port);
                 g_registered_softphone_contact = src_buf;
@@ -533,9 +594,12 @@ static pj_bool_t on_rx_request_reg(pjsip_rx_data *rdata) {
                 expires_val = req_exp->ivalue;
             } else {
                 req_contact = (pjsip_contact_hdr*) pjsip_msg_find_hdr(rdata->msg_info.msg, PJSIP_H_CONTACT, NULL);
-                if (req_contact && req_contact->expires >= 0) {
-                    expires_val = req_contact->expires;
+                if (req_contact && req_contact->expires != PJSIP_EXPIRES_NOT_SPECIFIED) {
+                    expires_val = (pj_int32_t)req_contact->expires;
                 }
+            }
+            if (method == PJSIP_REGISTER_METHOD && expires_val == 0) {
+                g_registered_softphone_contact.clear();
             }
 
             PJ_LOG(3, (THIS_FILE, "[b2bua] Received softphone %.*s (expires=%d), returning RFC 3261 compliant 200 OK",
@@ -585,9 +649,28 @@ static bool get_local_ip_for_dst(const pj_sockaddr *dst, char *ip_buf, int ip_bu
 
 static pj_status_t on_tx_msg_fix_contact(pjsip_tx_data *tdata) {
     if (!tdata || !tdata->msg) return PJ_SUCCESS;
-
-    /* Only rewrite on the LOCAL UDP softphone transport, not the upstream TLS leg */
     if (!tdata->tp_info.transport) return PJ_SUCCESS;
+
+    /* Upstream TLS: Jio ONT (JCOW404/JUICEJFV) requires +sip.instance on INVITE Contact headers */
+    if (tdata->tp_info.transport->key.type == PJSIP_TRANSPORT_TLS) {
+        if (!g_up_instance_quoted.empty()) {
+            pjsip_contact_hdr *contact = (pjsip_contact_hdr*) pjsip_msg_find_hdr(tdata->msg, PJSIP_H_CONTACT, NULL);
+            if (contact && !contact->star) {
+                pj_str_t inst_name = pj_str((char*)"+sip.instance");
+                if (!pjsip_param_find(&contact->other_param, &inst_name)) {
+                    pjsip_param *prm = PJ_POOL_ALLOC_T(tdata->pool, pjsip_param);
+                    if (prm) {
+                        pj_strdup2(tdata->pool, &prm->name, "+sip.instance");
+                        pj_strdup2(tdata->pool, &prm->value, g_up_instance_quoted.c_str());
+                        pj_list_insert_before(&contact->other_param, prm);
+                    }
+                }
+            }
+        }
+        return PJ_SUCCESS;
+    }
+
+    /* Only rewrite host/port/SDP on the LOCAL UDP softphone transport */
     if (tdata->tp_info.transport->key.type != PJSIP_TRANSPORT_UDP) return PJ_SUCCESS;
 
     /* Use OS routing table to find the correct local IP for this destination */
@@ -626,22 +709,19 @@ static pj_status_t on_tx_msg_fix_contact(pjsip_tx_data *tdata) {
                               (char*)tdata->msg->body->data,
                               tdata->msg->body->len,
                               &sdp_sess) == PJ_SUCCESS && sdp_sess) {
-            bool modified = false;
             sdp_sess->origin.addr = local_host;
             if (sdp_sess->conn) {
                 sdp_sess->conn->addr = local_host;
-                modified = true;
             }
             for (unsigned mi = 0; mi < sdp_sess->media_count; ++mi) {
                 if (sdp_sess->media[mi]->conn) {
                     sdp_sess->media[mi]->conn->addr = local_host;
-                    modified = true;
                 }
             }
-            if (modified || true /* always rebuild to pick up origin change */) {
-                char sdp_buf[2048];
+            {
+                char sdp_buf[8192];
                 int sdp_len = pjmedia_sdp_print(sdp_sess, sdp_buf, sizeof(sdp_buf));
-                if (sdp_len > 0) {
+                if (sdp_len > 0 && (size_t)sdp_len < sizeof(sdp_buf)) {
                     char *new_data = (char*)pj_pool_alloc(tdata->pool, sdp_len + 1);
                     if (new_data) {
                         pj_memcpy(new_data, sdp_buf, sdp_len);
@@ -693,7 +773,7 @@ static void try_bridge(pjsua_call_id call_id) {
         pjsua_conf_port_id slot_a = ci.media[0].stream.aud.conf_slot;
         pjsua_conf_port_id slot_b = peer_ci.media[0].stream.aud.conf_slot;
 
-        if (slot_a != PJSUA_INVALID_ID && slot_b != PJSUA_INVALID_ID) {
+        if (slot_a != PJSUA_INVALID_ID && slot_b != PJSUA_INVALID_ID && slot_a != slot_b) {
             /* Disconnect both call legs from local sound/null device (slot 0) to avoid mixing noise/drift */
             pjsua_conf_disconnect(0, slot_a);
             pjsua_conf_disconnect(slot_a, 0);
@@ -712,7 +792,7 @@ static void try_bridge(pjsua_call_id call_id) {
                 if (!connected) {
                     pjsua_conf_connect(slot_a, slot_b);
                     pjsua_conf_connect(slot_b, slot_a);
-                    PJ_LOG(3, (THIS_FILE, "Media bridged cleanly: slot %d <-> slot %d (isolated from sound dev)", slot_a, slot_b));
+                    PJ_LOG(3, (THIS_FILE, "Media bridged cleanly: slot %d <-> slot %d", slot_a, slot_b));
                 }
             }
         }
@@ -726,11 +806,14 @@ static void audio_meter_thread() {
         pj_thread_register("audio_meter", desc, &thread);
     }
     while (g_running) {
+        for (int s = 0; s < 10 && g_running; ++s) {
 #ifdef _WIN32
-        Sleep(1000);
+            Sleep(100);
 #else
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
 #endif
+        }
+        if (!g_running) break;
         for (int i = 0; i < MAX_CALLS; ++i) {
             pjsua_call_id peer = g_peer_map[i];
             if (peer != PJSUA_INVALID_ID && i < peer) {
@@ -743,7 +826,7 @@ static void audio_meter_thread() {
                         unsigned tx1 = 0, rx1 = 0, tx2 = 0, rx2 = 0;
                         pjsua_conf_port_id s1 = ci1.media[0].stream.aud.conf_slot;
                         pjsua_conf_port_id s2 = ci2.media[0].stream.aud.conf_slot;
-                        if (s1 != PJSUA_INVALID_ID && s2 != PJSUA_INVALID_ID) {
+                        if (s1 != PJSUA_INVALID_ID && s2 != PJSUA_INVALID_ID && s1 != s2) {
                             pjsua_conf_get_signal_level(s1, &tx1, &rx1);
                             pjsua_conf_get_signal_level(s2, &tx2, &rx2);
                             PJ_LOG(3, (THIS_FILE, "[AUDIO-LEVELS] Leg %d (slot %d) In=%u Out=%u <---> Leg %d (slot %d) In=%u Out=%u",
@@ -756,7 +839,6 @@ static void audio_meter_thread() {
     }
 }
 
-#include <mutex>
 #define MAX_RAM_LOG_BYTES (512 * 1024) /* 512 KB RAM limit */
 
 static std::string g_ram_log_buffer;
@@ -850,12 +932,16 @@ static void custom_ram_log_writer(int level, const char *data, int len) {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Callbacks                                                          */
-/* ------------------------------------------------------------------ */
+static void dump_call(pjsua_call_id id, const char* when) {
+    char buf[3072];
+    if (pjsua_call_is_active(id) && pjsua_call_dump(id, PJ_TRUE, buf, sizeof(buf), "  ") == PJ_SUCCESS) {
+        PJ_LOG(3, (THIS_FILE, "=== [%s] Call %d RTP Dump ===\n%s", when, id, buf));
+    }
+}
 
 static void on_call_media_state(pjsua_call_id call_id) {
     try_bridge(call_id);
+    dump_call(call_id, "media-state");
 }
 
 static void on_call_state(pjsua_call_id call_id, pjsip_event *e) {
@@ -865,7 +951,7 @@ static void on_call_state(pjsua_call_id call_id, pjsip_event *e) {
     if (call_id < 0 || call_id >= MAX_CALLS) return;
 
     pjsua_call_get_info(call_id, &ci);
-    PJ_LOG(3, (THIS_FILE, "Call %d state = %s", call_id, ci.state_text.ptr));
+    PJ_LOG(3, (THIS_FILE, "Call %d state = %.*s", call_id, (int)ci.state_text.slen, ci.state_text.ptr));
 
     if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
         PJ_LOG(3, (THIS_FILE, "Call %d disconnected (reason=%d %.*s)",
@@ -995,7 +1081,8 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     if (!env_dest || !*env_dest) env_dest = getenv("DEST_URI");
     if (env_dest && *env_dest) dest = env_dest;
 
-    std::string tmpl_raw = get_env_def("DEST_TO_UPSTREAM_TMPL", "sip:{user}@br.wln.ims.jio.com");
+    std::string default_tmpl = "sip:{user}@" + get_env_def("SIP_REALM", "br.wln.ims.jio.com") + ";transport=tls";
+    std::string tmpl_raw = get_env_def("DEST_TO_UPSTREAM_TMPL", default_tmpl.c_str());
     std::string tmpl_clean = sanitize_sip_uri(tmpl_raw);
 
     if (dest.empty() && !tmpl_clean.empty()) {
@@ -1013,6 +1100,7 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
         auto gt = user.find('>');
         if (gt != std::string::npos) user = user.substr(0, gt);
 
+        /* Jio IMS requires E.164 +91 prefix for domestic numbers */
         if (user.length() == 11 && user.front() == '0') {
             user = "+91" + user.substr(1);
         } else if (user.length() == 10 && user.front() >= '6' && user.front() <= '9') {
@@ -1027,13 +1115,12 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     }
 
     std::string clean_dest = sanitize_sip_uri(dest);
-    if (clean_dest.front() != '<') clean_dest = "<" + clean_dest + ">";
-
     if (clean_dest.empty()) {
         PJ_LOG(1, (THIS_FILE, "No DEST_URI / DEST_TO_UPSTREAM_TMPL configured"));
         pjsua_call_hangup(call_id, 480, NULL, NULL);
         return;
     }
+    if (clean_dest.front() != '<') clean_dest = "<" + clean_dest + ">";
 
     PJ_LOG(3, (THIS_FILE, "Dialing upstream destination: %s", clean_dest.c_str()));
     pjsua_call_answer(call_id, 180, NULL, NULL);
@@ -1043,33 +1130,38 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     call_opt.aud_cnt = 1;
     call_opt.vid_cnt = 0;
 
-    pjsua_msg_data msg_data;
-    pjsua_msg_data_init(&msg_data);
-
-    pj_pool_t *inv_pool = pjsua_pool_create("inv_hdrs", 1024, 1024);
-    if (inv_pool) {
-        pj_str_t pani_name = pj_str((char*)"P-Access-Network-Info");
-        pj_str_t pani_val  = pj_str((char*)"IEEE-802.11");
-        pjsip_generic_string_hdr *pani_hdr =
-            pjsip_generic_string_hdr_create(inv_pool, &pani_name, &pani_val);
-        if (pani_hdr) pj_list_push_back(&msg_data.hdr_list, (pjsip_hdr *)pani_hdr);
-
-        std::string pub_id_raw = get_env_def("PUBLIC_ID", "sip:+910000000000@br.wln.ims.jio.com");
-        std::string ppi_str = sanitize_sip_uri(pub_id_raw);
-        if (ppi_str.front() != '<') ppi_str = "<" + ppi_str + ">";
-
-        pj_str_t ppi_name = pj_str((char*)"P-Preferred-Identity");
-        pj_str_t ppi_val  = pj_str((char*)ppi_str.c_str());
-        pjsip_generic_string_hdr *ppi_hdr =
-            pjsip_generic_string_hdr_create(inv_pool, &ppi_name, &ppi_val);
-        if (ppi_hdr) pj_list_push_back(&msg_data.hdr_list, (pjsip_hdr *)ppi_hdr);
-    }
-
     pj_str_t dial_uri = pj_str((char*)clean_dest.c_str());
     pjsua_call_id out_id;
 
+    pjsua_msg_data msg_data;
+    pjsua_msg_data_init(&msg_data);
+    pj_pool_t *hdr_pool = nullptr;
+    if (get_env_def("ENABLE_IDENTITY_HDRS", "0") == "1" && target_acc == g_up_acc_id) {
+        hdr_pool = pjsua_pool_create("up_id_hdr", 1024, 1024);
+        std::string pub_uri = sanitize_sip_uri(get_env_def("PUBLIC_ID", ""));
+        if (hdr_pool && !pub_uri.empty()) {
+            std::string pai_str = "<" + pub_uri + ">";
+            pj_str_t h_pai = pj_str((char*)"P-Asserted-Identity");
+            pj_str_t v_pai = pj_str((char*)pai_str.c_str());
+            pj_list_insert_before(&msg_data.hdr_list, pjsip_generic_string_hdr_create(hdr_pool, &h_pai, &v_pai));
+
+            std::string ppi_uri = pub_uri;
+            if (ppi_uri.find(";user=") == std::string::npos) ppi_uri += ";user=phone";
+            std::string ppi_str = "<" + ppi_uri + ">";
+            pj_str_t h_ppi = pj_str((char*)"P-Preferred-Identity");
+            pj_str_t v_ppi = pj_str((char*)ppi_str.c_str());
+            pj_list_insert_before(&msg_data.hdr_list, pjsip_generic_string_hdr_create(hdr_pool, &h_ppi, &v_ppi));
+
+            std::string rpid_str = "<" + pub_uri + ">;party=calling;id-type=subscriber;screen=yes;privacy=off";
+            pj_str_t h_rpid = pj_str((char*)"Remote-Party-ID");
+            pj_str_t v_rpid = pj_str((char*)rpid_str.c_str());
+            pj_list_insert_before(&msg_data.hdr_list, pjsip_generic_string_hdr_create(hdr_pool, &h_rpid, &v_rpid));
+        }
+    }
+
     pj_status_t status = pjsua_call_make_call(target_acc, &dial_uri,
                                               &call_opt, NULL, &msg_data, &out_id);
+    if (hdr_pool) pj_pool_release(hdr_pool);
     if (status != PJ_SUCCESS && target_acc != g_loc_acc_id) {
         PJ_LOG(2, (THIS_FILE, "target_acc failed (status=%d), trying fallback g_loc_acc_id...", status));
         status = pjsua_call_make_call(g_loc_acc_id, &dial_uri,
@@ -1095,6 +1187,62 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
 
 static int g_consecutive_503_count = 0;
 
+static void configure_upstream_account(pjsua_acc_config &up_acc_cfg, std::string &out_reg_host, std::string &out_reg_port) {
+    static std::string s_clean_pub;
+    static std::string s_reg_uri;
+    static std::string s_proxy_uri;
+    static std::string s_auth;
+    static std::string s_pass;
+    static std::string s_instance_str;
+    static std::string s_contact_params;
+
+    std::string pub_id  = get_env_def("PUBLIC_ID", "sip:+910000000000@br.wln.ims.jio.com");
+    s_auth  = get_env_def("SIP_AUTH_USER", "910000000000@br.wln.ims.jio.com");
+    s_pass  = get_env_def("SIP_PASSWORD", "");
+    if (s_pass.empty()) s_pass = get_env_def("AUTH_PASS", "");
+    std::string s_realm = get_env_def("SIP_REALM", "br.wln.ims.jio.com");
+    out_reg_host = get_env_def("PROXY_HOST", "192.168.29.1");
+    out_reg_port = get_env_def("PROXY_PORT", "5068");
+
+    s_clean_pub = sanitize_sip_uri(pub_id);
+    if (!s_clean_pub.empty() && s_clean_pub.front() != '<') s_clean_pub = "<" + s_clean_pub + ">";
+
+    s_reg_uri = get_env_def("UP_REG_URI", ("sip:" + s_realm + ";transport=tls").c_str());
+    s_proxy_uri = get_env_def("UP_PROXY", ("sip:jiofiber.local.html:" + out_reg_port + ";transport=tls;lr").c_str());
+
+    pjsua_acc_config_default(&up_acc_cfg);
+    up_acc_cfg.id = pj_str((char*)s_clean_pub.c_str());
+    up_acc_cfg.reg_uri = pj_str((char*)s_reg_uri.c_str());
+    up_acc_cfg.transport_id = g_tls_tid;
+    up_acc_cfg.register_on_acc_add = PJ_TRUE;
+    up_acc_cfg.reg_timeout = std::stoi(get_env_def("UP_REG_EXPIRES", "86400"));
+    if (up_acc_cfg.reg_timeout < 3600) up_acc_cfg.reg_timeout = 86400;
+
+    up_acc_cfg.proxy[0] = pj_str((char*)s_proxy_uri.c_str());
+    up_acc_cfg.proxy_cnt = 1;
+
+    up_acc_cfg.use_rfc5626 = PJ_TRUE;
+    up_acc_cfg.ka_interval = std::stoi(get_env_def("KEEPALIVE", "15"));
+
+    std::string uuid_val = get_env_def("UUID", "00000000-0000-1000-8000-00001AE07D9A");
+    s_instance_str = "<" + uuid_val + ">";
+    g_up_instance_quoted = "\"" + s_instance_str + "\"";
+    up_acc_cfg.rfc5626_instance_id = pj_str((char*)s_instance_str.c_str());
+    up_acc_cfg.rfc5626_reg_id = pj_str((char*)"1");
+
+    s_contact_params = get_env_def("UP_REG_CONTACT_URI_PARAMS", "");
+    if (!s_contact_params.empty()) {
+        up_acc_cfg.reg_contact_params = pj_str((char*)s_contact_params.c_str());
+    }
+
+    up_acc_cfg.cred_count = 1;
+    up_acc_cfg.cred_info[0].realm = pj_str((char*)"*");
+    up_acc_cfg.cred_info[0].scheme = pj_str((char*)"digest");
+    up_acc_cfg.cred_info[0].username = pj_str((char*)s_auth.c_str());
+    up_acc_cfg.cred_info[0].data_type = PJSIP_CRED_DATA_PLAIN_PASSWD;
+    up_acc_cfg.cred_info[0].data = pj_str((char*)s_pass.c_str());
+}
+
 static void on_reg_state(pjsua_acc_id acc_id) {
     pjsua_acc_info ai;
     pjsua_acc_get_info(acc_id, &ai);
@@ -1105,34 +1253,33 @@ static void on_reg_state(pjsua_acc_id acc_id) {
 
     if (ai.status == 200) {
         g_consecutive_503_count = 0;
+        g_auto_otp_attempted = false;
+        g_403_notified = false;
         std::cout << "\n===================================================\n";
         std::cout << "[b2bua] SUCCESS: Registered with Jio IMS!\n";
         std::cout << "===================================================\n\n";
     } else if (ai.status == 403) {
         g_consecutive_503_count = 0;
-        std::cout << "\n===================================================\n";
-        std::cout << "[b2bua] ERROR 403: Device Not Whitelisted / Credentials Expired.\n";
-        std::cout << "[b2bua] Triggering OTP re-authentication flow...\n";
-        std::cout << "===================================================\n\n";
-        trigger_otp_flow();
-        load_env_file(".env");
-        pjsua_acc_set_registration(acc_id, PJ_TRUE);
+        if (!g_403_notified) {
+            g_403_notified = true;
+            std::cout << "\n===================================================\n";
+            std::cout << "[b2bua] ERROR 403: Device Not Whitelisted / Credentials Expired.\n";
+            if (g_allow_auto_otp && is_interactive_foreground() && !g_auto_otp_attempted) {
+                std::cout << "[b2bua] Scheduling one-time interactive OTP re-authentication...\n";
+                g_need_auto_otp = true;
+            } else {
+                std::cout << "[b2bua] Skipping automatic OTP prompt to avoid background/loop errors.\n";
+                std::cout << "[b2bua] Run './b2bua --provision' interactively to re-authenticate.\n";
+            }
+            std::cout << "===================================================\n\n";
+        }
     } else if (ai.status == 503 || ai.status == 500) {
         g_consecutive_503_count++;
         std::cout << "\n===================================================\n";
         std::cout << "[b2bua] WARNING " << ai.status << ": Connection Refused / Service Unavailable by Jio Router (attempt " 
                   << g_consecutive_503_count << ").\n";
-        if (g_consecutive_503_count >= 2) {
-            std::cout << "[b2bua] Router port 5068 is refusing connection. Re-triggering OTP whitelisting flow...\n";
-            std::cout << "===================================================\n\n";
-            g_consecutive_503_count = 0;
-            trigger_otp_flow();
-            load_env_file(".env");
-            pjsua_acc_set_registration(acc_id, PJ_TRUE);
-        } else {
-            std::cout << "[b2bua] Will retry connection shortly. If persistent, check router IP or run OTP provisioner.\n";
-            std::cout << "===================================================\n\n";
-        }
+        std::cout << "[b2bua] Will retry registration shortly. Check router IP/network connectivity.\n";
+        std::cout << "===================================================\n\n";
     } else if (ai.status == 401) {
         std::cout << "[b2bua] Notice 401: Challenge received, sending MD5 credentials...\n";
     }
@@ -1217,11 +1364,31 @@ static VOID WINAPI ServiceCtrlHandler(DWORD request) {
 }
 #endif
 
+#ifdef _WIN32
+struct WinTimerPeriodGuard {
+    bool active{false};
+    explicit WinTimerPeriodGuard(UINT period_ms = 1) {
+        active = (timeBeginPeriod(period_ms) == TIMERR_NOERROR);
+    }
+    ~WinTimerPeriodGuard() {
+        if (active) timeEndPeriod(1);
+    }
+};
+#endif
+
 static int run_b2bua_server() {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+#ifdef _WIN32
+    /* Ensure 1 ms Sleep() resolution on Windows for PJMEDIA's 20 ms null-device clock thread */
+    WinTimerPeriodGuard win_timer_guard(1);
+#else
+    signal(SIGPIPE, SIG_IGN);
+#endif
 
-    ensure_env_configured();
+    if (!ensure_env_configured()) {
+        return 1;
+    }
 
     for (int i = 0; i < MAX_CALLS; i++) g_peer_map[i] = PJSUA_INVALID_ID;
 
@@ -1240,8 +1407,8 @@ static int run_b2bua_server() {
     cfg.cb.on_reg_state       = &on_reg_state;
 
     std::string dns_servers = get_env_def("DNS_SERVERS", "192.168.29.1");
+    static std::string ns_storage[4];
     if (!dns_servers.empty()) {
-        pj_str_t nameservers[4];
         unsigned ns_count = 0;
 
         std::stringstream ss(dns_servers);
@@ -1249,15 +1416,14 @@ static int run_b2bua_server() {
         while (std::getline(ss, item, ',') && ns_count < 4) {
             item = trim(item);
             if (!item.empty()) {
-                nameservers[ns_count++] = pj_str((char*)item.c_str());
+                ns_storage[ns_count] = item;
+                cfg.nameserver[ns_count] = pj_str((char*)ns_storage[ns_count].c_str());
+                ns_count++;
             }
         }
 
         if (ns_count > 0) {
             cfg.nameserver_count = ns_count;
-            for (unsigned i = 0; i < ns_count; i++) {
-                cfg.nameserver[i] = nameservers[i];
-            }
             std::cout << "[b2bua] Configured " << ns_count << " DNS nameserver(s)" << std::endl;
         }
     }
@@ -1275,6 +1441,9 @@ static int run_b2bua_server() {
         log_cfg.log_filename.slen = 0;
         log_cfg.log_filename.ptr = NULL;
     }
+
+    pjsip_cfg()->tls.keep_alive_interval = 10;
+    pjsip_cfg()->tcp.keep_alive_interval = 10;
 
     pjsua_media_config_default(&media_cfg);
     /* Preserve AMR-WB/G.722 bandwidth through the PCM conference bridge. */
@@ -1347,7 +1516,7 @@ static int run_b2bua_server() {
 
     pjsua_set_null_snd_dev();
     set_codecs();
-    std::thread(audio_meter_thread).detach();
+    std::thread meter_thread(audio_meter_thread);
 
     /* Local Listener Account */
     pjsua_acc_config loc_acc_cfg;
@@ -1358,68 +1527,23 @@ static int run_b2bua_server() {
     status = pjsua_acc_add(&loc_acc_cfg, PJ_TRUE, &g_loc_acc_id);
     if (status != PJ_SUCCESS) {
         PJ_LOG(1, (THIS_FILE, "Error adding local account"));
+        g_running = false;
+        if (meter_thread.joinable()) meter_thread.join();
         pjsua_destroy();
         return 1;
     }
 
     /* Upstream Jio IMS Account */
-    std::string pub_id  = get_env_def("PUBLIC_ID", "sip:+910000000000@br.wln.ims.jio.com");
-    std::string s_auth  = get_env_def("SIP_AUTH_USER", "910000000000@br.wln.ims.jio.com");
-    std::string s_pass  = get_env_def("SIP_PASSWORD", "");
-    if (s_pass.empty()) s_pass = get_env_def("AUTH_PASS", "");
-    std::string s_realm = get_env_def("SIP_REALM", "br.wln.ims.jio.com");
-    std::string reg_host = get_env_def("PROXY_HOST", "192.168.29.1");
-    std::string reg_port = get_env_def("PROXY_PORT", "5068");
-
-    std::string clean_pub = sanitize_sip_uri(pub_id);
-    if (clean_pub.front() != '<') clean_pub = "<" + clean_pub + ">";
-
-    std::string reg_uri = "sip:" + s_realm;
-    std::string proxy_uri = "sip:" + reg_host + ":" + reg_port + ";transport=tls;lr";
-
+    std::string reg_host;
+    std::string reg_port;
     pjsua_acc_config up_acc_cfg;
-    pjsua_acc_config_default(&up_acc_cfg);
-    up_acc_cfg.id = pj_str((char*)clean_pub.c_str());
-    up_acc_cfg.reg_uri = pj_str((char*)reg_uri.c_str());
-    up_acc_cfg.transport_id = g_tls_tid;
-    up_acc_cfg.register_on_acc_add = PJ_TRUE;
-    up_acc_cfg.reg_timeout = std::stoi(get_env_def("KEEPALIVE", "86400"));
-    if (up_acc_cfg.reg_timeout < 3600) up_acc_cfg.reg_timeout = 86400;
-
-    pj_str_t proxy_pj = pj_str((char*)proxy_uri.c_str());
-    up_acc_cfg.proxy[0] = proxy_pj;
-    up_acc_cfg.proxy_cnt = 1;
-
-    up_acc_cfg.use_rfc5626 = PJ_TRUE;
-
-    /* Upstream headers & contact parameters */
-    std::string uuid_val = get_env_def("UUID", "00000000-0000-1000-8000-00001AE07D9A");
-    std::string contact_params = ";+sip.instance=\"<" + uuid_val + ">\";+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\";+g.3gpp.iari-ref=\"urn%3Aurn-7%3A3gpp-application.ims.iari.rcs.jio.eucr\";+g.gsma.rcs.telephony=\"none\";video";
-    up_acc_cfg.contact_params = pj_str((char*)contact_params.c_str());
-
-    up_acc_cfg.cred_count = 1;
-    up_acc_cfg.cred_info[0].realm = pj_str((char*)s_realm.c_str());
-    up_acc_cfg.cred_info[0].scheme = pj_str((char*)"digest");
-    up_acc_cfg.cred_info[0].username = pj_str((char*)s_auth.c_str());
-    up_acc_cfg.cred_info[0].data_type = PJSIP_CRED_DATA_PLAIN_PASSWD;
-    up_acc_cfg.cred_info[0].data = pj_str((char*)s_pass.c_str());
-
-    pj_pool_t *reg_pool = pjsua_pool_create("reg_hdrs", 512, 512);
-    if (reg_pool) {
-        pj_str_t pani_name = pj_str((char*)"P-Access-Network-Info");
-        pj_str_t pani_val  = pj_str((char*)"IEEE-802.11");
-        pjsip_generic_string_hdr *pani_hdr = pjsip_generic_string_hdr_create(reg_pool, &pani_name, &pani_val);
-        if (pani_hdr) pj_list_push_back(&up_acc_cfg.reg_hdr_list, pani_hdr);
-
-        pj_str_t ppi_name = pj_str((char*)"P-Preferred-Identity");
-        pj_str_t ppi_val  = pj_str((char*)clean_pub.c_str());
-        pjsip_generic_string_hdr *ppi_hdr = pjsip_generic_string_hdr_create(reg_pool, &ppi_name, &ppi_val);
-        if (ppi_hdr) pj_list_push_back(&up_acc_cfg.reg_hdr_list, ppi_hdr);
-    }
+    configure_upstream_account(up_acc_cfg, reg_host, reg_port);
 
     status = pjsua_acc_add(&up_acc_cfg, PJ_TRUE, &g_up_acc_id);
     if (status != PJ_SUCCESS) {
         PJ_LOG(1, (THIS_FILE, "Error adding upstream Jio IMS account (status=%d)", status));
+        g_running = false;
+        if (meter_thread.joinable()) meter_thread.join();
         pjsua_destroy();
         return 1;
     }
@@ -1430,9 +1554,27 @@ static int run_b2bua_server() {
 
     while (g_running) {
         pjsua_handle_events(100);
+        if (g_need_auto_otp.exchange(false) && !g_auto_otp_attempted) {
+            g_auto_otp_attempted = true;
+            if (trigger_otp_flow()) {
+                load_env_file(".env");
+                pjsua_acc_config new_up_cfg;
+                std::string dummy_host, dummy_port;
+                configure_upstream_account(new_up_cfg, dummy_host, dummy_port);
+                g_403_notified = false;
+                pj_status_t mod_st = pjsua_acc_modify(g_up_acc_id, &new_up_cfg);
+                if (mod_st == PJ_SUCCESS) {
+                    pjsua_acc_set_registration(g_up_acc_id, PJ_TRUE);
+                } else {
+                    PJ_LOG(1, (THIS_FILE, "Failed to update upstream account config (status=%d)", mod_st));
+                }
+            }
+        }
     }
 
     std::cout << "[b2bua] Shutting down B2BUA..." << std::endl;
+    g_running = false;
+    if (meter_thread.joinable()) meter_thread.join();
     pjsua_destroy();
     return 0;
 }
@@ -1465,25 +1607,42 @@ int main(int argc, char *argv[]) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
-#ifdef _WIN32
-    wchar_t exe_path[MAX_PATH];
-    if (GetModuleFileNameW(NULL, exe_path, MAX_PATH)) {
-        std::wstring ws(exe_path);
-        size_t pos = ws.find_last_of(L"\\/");
-        if (pos != std::wstring::npos) {
-            SetCurrentDirectoryW(ws.substr(0, pos).c_str());
-        }
-    }
-
     bool force_console = false;
+    bool provision_only = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--console" || std::string(argv[i]) == "-c") {
+        std::string arg(argv[i]);
+        if (arg == "--help" || arg == "-h") {
+            std::cout << "Usage: b2bua [OPTIONS]\n"
+                      << "  --provision, --otp   Run interactive OTP provisioner to create/update .env and exit\n"
+                      << "  --auto-otp           Allow one-time interactive OTP prompt on 403 Forbidden\n"
+                      << "  --env <path>         Use a specific .env configuration file path\n"
+                      << "  --console, -c        Run in foreground console mode (Windows)\n"
+                      << "  --help, -h           Show this help message\n";
+            return 0;
+        } else if (arg == "--console" || arg == "-c") {
             force_console = true;
-            break;
+        } else if (arg == "--provision" || arg == "--otp") {
+            provision_only = true;
+        } else if (arg == "--auto-otp") {
+            g_allow_auto_otp = true;
+        } else if (arg == "--env" && i + 1 < argc) {
+            g_explicit_env_path = argv[++i];
         }
     }
 
-    if (!force_console) {
+#ifdef _WIN32
+    if (g_explicit_env_path.empty() && !file_exists(".env")) {
+        wchar_t exe_path[MAX_PATH];
+        if (GetModuleFileNameW(NULL, exe_path, MAX_PATH)) {
+            std::wstring ws(exe_path);
+            size_t pos = ws.find_last_of(L"\\/");
+            if (pos != std::wstring::npos) {
+                SetCurrentDirectoryW(ws.substr(0, pos).c_str());
+            }
+        }
+    }
+
+    if (!force_console && !provision_only) {
         SERVICE_TABLE_ENTRYA ServiceTable[] = {
             { (LPSTR)"JioFiberB2BUA", (LPSERVICE_MAIN_FUNCTIONA)ServiceMain },
             { NULL, NULL }
@@ -1493,17 +1652,28 @@ int main(int argc, char *argv[]) {
         }
     }
 #else
-    char exe_buf[1024];
-    ssize_t len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
-    if (len > 0) {
-        exe_buf[len] = '\0';
-        std::string path_str(exe_buf);
-        size_t pos = path_str.find_last_of('/');
-        if (pos != std::string::npos) {
-            chdir(path_str.substr(0, pos).c_str());
+    (void)force_console;
+    signal(SIGPIPE, SIG_IGN);
+    {
+        char exe_buf[1024];
+        ssize_t len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+        if (len > 0) {
+            exe_buf[len] = '\0';
+            std::string path_str(exe_buf);
+            size_t pos = path_str.find_last_of('/');
+            if (pos != std::string::npos) {
+                g_exe_dir = path_str.substr(0, pos);
+            }
         }
     }
 #endif
+
+    (void)file_exists;
+
+    if (provision_only) {
+        load_env_file(".env");
+        return run_cpp_otp_provisioner() ? 0 : 1;
+    }
 
     return run_b2bua_server();
 }
