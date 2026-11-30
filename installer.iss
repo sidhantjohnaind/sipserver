@@ -3,7 +3,7 @@
 ; =====================================================================
 
 #define MyAppName "JioFiber SIP B2BUA"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "Sidhant"
 #define MyAppURL "https://github.com/sidhantjohnaind/sipserver"
 #define MyAppExeName "b2bua_msvc.exe"
@@ -62,6 +62,8 @@ Filename: "sc.exe"; Parameters: "delete JioFiberB2BUA"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "create JioFiberB2BUA binPath= """"{app}\{#MyAppExeName}"""" start= auto DisplayName= ""JioFiber SIP B2BUA Service"""; Flags: runhidden
 Filename: "sc.exe"; Parameters: "description JioFiberB2BUA ""Lightweight native SIP B2BUA proxy for JioFiber VoIP"""; Flags: runhidden
 Filename: "sc.exe"; Parameters: "failure JioFiberB2BUA reset= 86400 actions= restart/5000/restart/5000/restart/5000"; Flags: runhidden
+; First-time setup: run in CLI console mode if .env is missing so user can enter OTP and verify registration
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--console"; WorkingDir: "{app}"; Description: "Run in CLI mode to enter OTP and verify Jio IMS registration"; Check: not FileExists(ExpandConstant('{app}\.env'))
 Filename: "sc.exe"; Parameters: "start JioFiberB2BUA"; Flags: runhidden nowait
 
 [UninstallRun]

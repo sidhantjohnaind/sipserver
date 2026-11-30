@@ -89,7 +89,7 @@ The provisioner is **built directly into the binary (100% pure C++)**.
   - Prompts for your Jio router IP (default `192.168.29.1`) and the OTP sent to your registered Jio mobile number.
   - Automatically whitelists your device, fetches your SIP credentials, and saves `.env`.
 - **Windows 1-Click PowerShell (`install_windows.ps1`):** Automatically detects if `.env` is missing, opens `b2bua_msvc.exe --provision` in a console window for OTP entry, and then registers and starts the Windows Service.
-- **Windows GUI Setup (`JioFiber_B2BUA_Setup_x64.exe`):** Installs `b2bua_msvc.exe` and starts the `JioFiberB2BUA` service. If `.env` does not already exist in `C:\Program Files\JioFiberB2BUA\`, run `b2bua_msvc.exe --provision` once as Administrator (or use the Start Menu Console shortcut), then restart the service.
+- **Windows GUI Setup (`JioFiber_B2BUA_Setup_x64.exe`):** Installs `b2bua_msvc.exe` and, on a first-time install (when `.env` is missing), launches `b2bua_msvc.exe --console` so you can enter your OTP and confirm `SUCCESS: Registered with Jio IMS!`. Once you close that console window (`Ctrl+C`), the installer starts the `JioFiberB2BUA` background service.
 - **CLI flags:** `--provision` / `--otp` (provision `.env` and exit), `--auto-otp` (allow one-time interactive OTP prompt on `403`), `--env <path>` (use a specific `.env` file), `--console` / `-c` (Windows console mode).
 
 ---
