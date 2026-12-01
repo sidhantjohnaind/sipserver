@@ -1,4 +1,5 @@
 import os
+import sys
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -173,6 +174,7 @@ if failed_files:
     print(f"\n{len(failed_files)} files failed to compile:")
     for src, err in failed_files:
         print(f"  FAIL: {os.path.basename(src)}: {err[:100]}")
+    sys.exit(1)
 
 # Write response file for linker
 rsp_path = os.path.join(root, 'msvc_objs.rsp')
@@ -218,3 +220,4 @@ if os.path.exists('b2bua_msvc.exe'):
 else:
     print(f"\nMSVC Link error:\n{res.stderr[:2000]}")
     print(f"MSVC Link stdout:\n{res.stdout[:2000]}")
+    sys.exit(1)

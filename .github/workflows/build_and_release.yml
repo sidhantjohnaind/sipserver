@@ -26,6 +26,30 @@ jobs:
       - name: Setup MSVC developer command prompt
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Download & Configure PJSIP 2.15.1
+        run: |
+          if (-not (Test-Path "third_party\pjproject-2.15.1\pjsip\include\pjsua-lib\pjsua.h")) {
+            New-Item -ItemType Directory -Path "third_party" -Force | Out-Null
+            Invoke-WebRequest -Uri "https://github.com/pjsip/pjproject/archive/refs/tags/2.15.1.zip" -OutFile "pjproject-2.15.1.zip" -UseBasicParsing
+            Expand-Archive -Path "pjproject-2.15.1.zip" -DestinationPath "third_party" -Force
+            Remove-Item "pjproject-2.15.1.zip" -Force
+          }
+          @'
+          #define PJ_HAS_IPV6 1
+          #define PJ_HAS_SSL_SOCK 1
+
+          #define PJSIP_MAX_URL_SIZE 2048
+          #define PJSIP_MAX_PKT_LEN 8192
+          #define PJSIP_MAX_HEADER_TYPES 64
+          #define PJMEDIA_MAX_SDP_ATTR 64
+          #define PJMEDIA_MAX_SDP_FMT 64
+
+          #define PJMEDIA_HAS_OPENCORE_AMRNB_CODEC 1
+          #define PJMEDIA_HAS_OPENCORE_AMRWB_CODEC 0
+
+          #define PJSIP_TRANSPORT_IDLE_TIME 86400
+          '@ | Set-Content -Path "third_party\pjproject-2.15.1\pjlib\include\pj\config_site.h" -Encoding ASCII
+
       - name: Build OpenCORE AMR Libraries
         run: |
           python src/build_opencore_amr.py
@@ -36,12 +60,8 @@ jobs:
 
       - name: Copy binary to bin
         run: |
-          New-Item -ItemType Directory -Path "bin\windows-x64" -Force
-          if (Test-Path "b2bua_msvc.exe") {
-            Copy-Item "b2bua_msvc.exe" -Destination "bin\windows-x64\b2bua_msvc.exe" -Force
-          } elseif (Test-Path "bin\windows-x64\b2bua_msvc.exe") {
-            Copy-Item "bin\windows-x64\b2bua_msvc.exe" -Destination "b2bua_msvc.exe" -Force
-          }
+          New-Item -ItemType Directory -Path "bin\windows-x64" -Force | Out-Null
+          Copy-Item "b2bua_msvc.exe" -Destination "bin\windows-x64\b2bua_msvc.exe" -Force
 
       - name: Compile 1-Click Inno Setup Installer
         run: |
@@ -53,7 +73,7 @@ jobs:
         with:
           name: windows-binaries
           path: |
-            bin/windows-x64/b2bua_msvc.exe
+            b2bua_msvc.exe
             JioFiber_B2BUA_Setup_x64.exe
             JioFiber_B2BUA_Setup.exe
 
