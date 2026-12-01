@@ -49,6 +49,11 @@ jobs:
 
           #define PJSIP_TRANSPORT_IDLE_TIME 86400
           '@ | Set-Content -Path "third_party\pjproject-2.15.1\pjlib\include\pj\config_site.h" -Encoding ASCII
+          @'
+          /* Auto-generated config.h for MSVC build */
+          #define HAVE_STRING_H 1
+          #define HAVE_STDLIB_H 1
+          '@ | Set-Content -Path "third_party\pjproject-2.15.1\third_party\resample\src\config.h" -Encoding ASCII
 
       - name: Build OpenCORE AMR Libraries
         run: |

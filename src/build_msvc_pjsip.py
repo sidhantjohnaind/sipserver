@@ -158,9 +158,10 @@ def compile_file(item):
     cmd = f'"{cl_bin}" /c /O2 /nologo {cpp_flags} {defs} {inc_cmd} "{src}" /Fo"{obj_path}"'
     res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if res.returncode != 0:
+        err_msg = (res.stderr or res.stdout or "").strip()
         if 'b2bua' in src:
             print(f"\n[COMPILE ERROR in {src}]:\n{res.stderr}\n{res.stdout}\n")
-        failed_files.append((src, res.stderr[:200]))
+        failed_files.append((src, err_msg[:300]))
         return None
     return obj_path
 
