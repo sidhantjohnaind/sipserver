@@ -87,11 +87,14 @@ inc_dirs = [
 
 oc_amr_lib = os.path.join(root, 'third_party', 'opencore-amr', 'lib')
 
-lib_dirs = msvc_lib + [
-    os.path.join(ssl_root, 'lib', 'VC', 'x64', 'MD'),
-    os.path.join(ssl_root, 'lib'),
-    oc_amr_lib,
-]
+ssl_mt_dir = os.path.join(ssl_root, 'lib', 'VC', 'x64', 'MT')
+ssl_md_dir = os.path.join(ssl_root, 'lib', 'VC', 'x64', 'MD')
+use_static_ssl = os.path.exists(os.path.join(ssl_mt_dir, 'libssl_static.lib')) and os.path.exists(os.path.join(ssl_mt_dir, 'libcrypto_static.lib'))
+
+lib_dirs = msvc_lib + (
+    [ssl_mt_dir, oc_amr_lib] if use_static_ssl
+    else [ssl_md_dir, os.path.join(ssl_root, 'lib'), oc_amr_lib]
+)
 
 subdirs = [
     ('pjlib', 'src', 'pj'),
@@ -184,7 +187,8 @@ with open(rsp_path, 'w') as f:
         f.write(f'"{vo}"\n')
 
 lib_flags = " ".join([f'/LIBPATH:"{d}"' for d in lib_dirs])
-sys_libs = 'ws2_32.lib wsock32.lib ole32.lib winmm.lib wininet.lib winhttp.lib iphlpapi.lib bcrypt.lib advapi32.lib user32.lib wtsapi32.lib libssl.lib libcrypto.lib crypt32.lib opencore-amrnb.lib'
+ssl_libs = 'libssl_static.lib libcrypto_static.lib' if use_static_ssl else 'libssl.lib libcrypto.lib'
+sys_libs = f'ws2_32.lib wsock32.lib ole32.lib winmm.lib wininet.lib winhttp.lib iphlpapi.lib bcrypt.lib advapi32.lib user32.lib wtsapi32.lib {ssl_libs} crypt32.lib opencore-amrnb.lib'
 
 link_cmd = f'"{link_bin}" /NOLOGO @msvc_objs.rsp /OUT:b2bua_msvc.exe {lib_flags} {sys_libs}'
 
